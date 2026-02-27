@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from "react"
 import { X, Loader2, Send, Bot, User, ChevronDown, ChevronUp } from "lucide-react"
+import { createClient } from "@/lib/supabase/client"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -66,6 +67,7 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
   const [parameters, setParameters] = useState<DifyParameters | null>(null);
   const [formData, setFormData] = useState<Record<string, string>>({});
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
+  const [userId, setUserId] = useState<string>('anonymous');
   
   // 聊天相关状态
   const [messages, setMessages] = useState<Message[]>([]);
@@ -73,10 +75,12 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
   const [isMessageSending, setIsMessageSending] = useState(false);
   const [conversationId, setConversationId] = useState<string>('');
   const [expandedThoughts, setExpandedThoughts] = useState<Record<string, boolean>>({});
+  const [recommendedCars, setRecommendedCars] = useState<any[]>([]);
   
   // Refs
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
+  const supabase = createClient();
 
   // 自动滚动到底部
   const scrollToBottom = () => {
@@ -96,16 +100,27 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
     };
   }, []);
 
-  // 加载表单参数
+  // 获取用户信息
   useEffect(() => {
     if (!isOpen) return;
+
+    supabase.auth.getUser().then(({ data: { user } }) => {
+      if (user) {
+        setUserId(user.id);
+      }
+    });
+  }, [isOpen]);
+
+  // 加载表单参数
+  useEffect(() => {
+    if (!isOpen || !userId) return;
 
     const fetchParameters = async () => {
       try {
         setLoading(true);
         setError(null);
         
-        const response = await fetch('/api/dify/parameters?user=anonymous');
+        const response = await fetch(`/api/dify/parameters?user=${userId}`);
         if (!response.ok) {
           throw new Error('Failed to fetch form parameters');
         }
@@ -145,7 +160,7 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
     };
 
     fetchParameters();
-  }, [isOpen]);
+  }, [isOpen, userId]);
 
   // 处理表单字段变更
   const handleFieldChange = (variable: string, value: string) => {
@@ -181,7 +196,7 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
   };
 
   // 提交表单
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!validateForm()) {
       return;
     }
@@ -191,16 +206,121 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
     
     // 切换到聊天页面并初始化开场白
     initializeChatWithOpeningStatement();
+    
+    // 获取推荐车辆并自动发送
+    await fetchRecommendationsAndSend();
+    
     setPageMode('chat');
+  };
+
+  // 获取推荐车辆并自动展示
+  const fetchRecommendationsAndSend = async () => {
+    try {
+      const response = await fetch('/api/ev-models/recommend', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          preferences: formData,
+        }),
+      });
+
+      if (!response.ok) {
+        console.error('Failed to fetch recommendations');
+        return;
+      }
+
+      const result = await response.json();
+      
+      if (result.success && result.data.length > 0) {
+        // 保存推荐数据到状态，供后续使用
+        setRecommendedCars(result.data);
+        
+        // 构建详细的推荐消息
+        let recommendationText = `✨ 根据您的购车需求，我为您精选了 **${result.count}** 款车型：\n\n`;
+        
+        result.data.forEach((car: any, index: number) => {
+          const priceRange = car.priceMin && car.priceMax 
+            ? `${(parseFloat(car.priceMin) / 10000).toFixed(1)}-${(parseFloat(car.priceMax) / 10000).toFixed(1)}万元`
+            : '价格待定';
+          
+          const range = car.rangeKm ? `${car.rangeKm}公里` : '续航待定';
+          
+          recommendationText += `### ${index + 1}. ${car.brand} ${car.model}`;
+          if (car.variant) recommendationText += ` ${car.variant}`;
+          recommendationText += `\n\n`;
+          recommendationText += `- 🚗 **车型**：${car.bodyType}\n`;
+          recommendationText += `- 💰 **价格**：${priceRange}\n`;
+          recommendationText += `- 🔋 **续航**：${range}\n`;
+          if (car.powerType) recommendationText += `- ⚡ **动力**：${car.powerType}\n`;
+          if (car.batteryCapacityKwh) recommendationText += `- 🔌 **电池**：${car.batteryCapacityKwh}kWh\n`;
+          if (car.autonomousLevel) recommendationText += `- 🤖 **智能驾驶**：${car.autonomousLevel}\n`;
+          if (car.marketPosition) recommendationText += `- 📊 **市场定位**：${car.marketPosition}\n`;
+          recommendationText += `\n`;
+        });
+        
+        recommendationText += `---\n\n💬 您对哪款车型感兴趣？我可以为您提供更详细的配置、性能对比、用户评价等信息。`;
+        
+        // 延迟发送，让用户先看到开场白
+        setTimeout(() => {
+          // 直接添加 AI 推荐消息，不通过 sendMessage
+          const recommendMessage: Message = {
+            id: 'recommend-' + Date.now().toString(),
+            role: 'assistant',
+            content: recommendationText,
+            timestamp: new Date(),
+            isStreaming: false,
+          };
+          setMessages(prev => [...prev, recommendMessage]);
+        }, 2000);
+      } else {
+        // 没有找到推荐车辆
+        setTimeout(() => {
+          const noResultMessage: Message = {
+            id: 'no-result-' + Date.now().toString(),
+            role: 'assistant',
+            content: '😔 抱歉，根据您的条件暂时没有找到完全匹配的车型。\n\n您可以：\n- 调整预算范围\n- 选择其他车身类型\n- 降低续航要求\n\n或者直接告诉我您最看重的是什么，我会为您重新推荐。',
+            timestamp: new Date(),
+            isStreaming: false,
+          };
+          setMessages(prev => [...prev, noResultMessage]);
+        }, 2000);
+      }
+    } catch (error) {
+      console.error('Error fetching recommendations:', error);
+      // 错误处理
+      setTimeout(() => {
+        const errorMessage: Message = {
+          id: 'error-' + Date.now().toString(),
+          role: 'assistant',
+          content: '❌ 抱歉，获取推荐信息时出现了问题。请稍后重试或直接告诉我您想了解什么。',
+          timestamp: new Date(),
+          isStreaming: false,
+        };
+        setMessages(prev => [...prev, errorMessage]);
+      }, 2000);
+    }
   };
 
   // 初始化聊天开场白
   const initializeChatWithOpeningStatement = () => {
     if (parameters?.opening_statement && messages.length === 0) {
+      // 提取用户的选择信息
+      const preferences = [];
+      if (formData.budget) preferences.push(`预算：${formData.budget}`);
+      if (formData.bodyType) preferences.push(`车型：${formData.bodyType}`);
+      if (formData.range) preferences.push(`续航：${formData.range}`);
+      if (formData.powerType) preferences.push(`动力：${formData.powerType}`);
+      
+      const preferencesText = preferences.length > 0 
+        ? `\n\n**您的购车需求：**\n${preferences.map(p => `- ${p}`).join('\n')}`
+        : '';
+      
       const openingMessage: Message = {
         id: 'opening-' + Date.now().toString(),
         role: 'assistant',
-        content: parameters.opening_statement,
+        content: parameters.opening_statement + preferencesText,
         timestamp: new Date(),
         isStreaming: false,
       };
@@ -245,7 +365,7 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
           query: message,
           inputs: formData,
           conversation_id: conversationId,
-          user: 'anonymous',
+          user: userId,
         }),
       });
 
@@ -382,16 +502,20 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
 
   // 解析消息内容，提取思考过程
   const parseMessageContent = (content: string) => {
-    const thinkRegex = /<think>([\s\S]*?)<\/think>/g;
+    // 匹配所有 <think> 标签内容
+    const thinkRegex = /<think>([\s\S]*?)<\/think>/gi;
     const thoughts: string[] = [];
     let match;
     
     // 提取所有思考内容
     while ((match = thinkRegex.exec(content)) !== null) {
-      thoughts.push(match[1].trim());
+      const thought = match[1].trim();
+      if (thought) {
+        thoughts.push(thought);
+      }
     }
     
-    // 移除思考标签，保留其他内容
+    // 移除所有思考标签和内容，保留其他内容
     const cleanContent = content.replace(thinkRegex, '').trim();
     
     return {
