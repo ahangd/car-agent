@@ -4,7 +4,8 @@ import { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { ArrowLeft, Car, Zap, Battery, Star, Heart } from 'lucide-react';
+import { ArrowLeft, Car, Zap, Battery, Star, Heart, Loader2, CheckCircle2 } from 'lucide-react';
+import { createClient } from '@/lib/supabase/client';
 
 interface EvModelDetail {
   id: string;
@@ -33,6 +34,10 @@ export default function EvDetailPage() {
   const [data, setData] = useState<EvModelDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [isBooking, setIsBooking] = useState(false);
+  const [bookingMessage, setBookingMessage] = useState<string | null>(null);
+  const [showBookingSuccess, setShowBookingSuccess] = useState(false);
+  const supabase = createClient();
 
   useEffect(() => {
     const fetchData = async () => {
@@ -70,6 +75,55 @@ export default function EvDetailPage() {
     return new Date(dateString).toLocaleDateString('zh-CN');
   };
 
+  const handleTestDrive = async () => {
+    try {
+      setIsBooking(true);
+      setBookingMessage(null);
+
+      // 获取当前用户
+      const { data: { user } } = await supabase.auth.getUser();
+      
+      if (!user || !user.email) {
+        setBookingMessage('请先登录后再预约试驾');
+        setIsBooking(false);
+        return;
+      }
+
+      // 发送预约请求
+      const response = await fetch('/api/feishu/test-drive', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          userEmail: user.email,
+          carInfo: {
+            brand: data?.brand,
+            model: data?.model,
+            variant: data?.variant,
+            bodyType: data?.bodyType,
+            powerType: data?.powerType,
+          },
+        }),
+      });
+
+      const result = await response.json();
+
+      if (result.success) {
+        setShowBookingSuccess(true);
+      } else {
+        setBookingMessage('预约失败，请稍后重试。');
+      }
+    } catch (err) {
+      console.error('预约试驾错误:', err);
+      setBookingMessage('预约失败，请稍后重试。');
+    } finally {
+      setIsBooking(false);
+      // 3秒后清除消息
+      setTimeout(() => setBookingMessage(null), 3000);
+    }
+  };
+
   if (loading) {
     return (
       <div className="min-h-screen bg-black flex items-center justify-center">
@@ -96,6 +150,28 @@ export default function EvDetailPage() {
 
   return (
     <div className="min-h-screen bg-black text-white">
+      {/* 预约成功弹窗 */}
+      {showBookingSuccess && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
+          <div className="bg-gray-900 border border-green-600/60 rounded-xl shadow-2xl px-8 py-6 max-w-sm w-[90vw] text-center">
+            <div className="flex flex-col items-center gap-3 mb-4">
+              <div className="w-12 h-12 rounded-full bg-green-600/20 flex items-center justify-center">
+                <CheckCircle2 className="w-7 h-7 text-green-400" />
+              </div>
+              <h2 className="text-xl font-semibold text-white">预约成功</h2>
+              <p className="text-sm text-gray-300 leading-relaxed">
+                我们已经收到您的试驾预约，会尽快通过您在平台预留的联系方式与您确认具体时间和门店信息。
+              </p>
+            </div>
+            <Button
+              className="w-full bg-green-600 hover:bg-green-700"
+              onClick={() => setShowBookingSuccess(false)}
+            >
+              好的
+            </Button>
+          </div>
+        </div>
+      )}
       {/* Background gradient */}
       <div className="absolute inset-0 bg-gradient-to-br from-green-900/10 via-black to-blue-900/10" />
       
@@ -200,13 +276,31 @@ export default function EvDetailPage() {
               </div>
 
               {/* Action Buttons */}
-              <div className="flex gap-4 pt-4">
-                <Button className="bg-gradient-to-r from-green-600 to-blue-600 hover:from-green-700 hover:to-blue-700 flex-1">
-                  联系经销商
+              <div className="space-y-4 pt-4">
+                <Button 
+                  onClick={handleTestDrive}
+                  disabled={isBooking}
+                  className="bg-gradient-to-r from-green-600 to-blue-600 hover:from-green-700 hover:to-blue-700 w-full"
+                >
+                  {isBooking ? (
+                    <>
+                      <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                      预约中...
+                    </>
+                  ) : (
+                    '预约试驾'
+                  )}
                 </Button>
-                <Button variant="outline" className="border-gray-600 text-white hover:bg-gray-800 bg-gray-900">
-                  预约试驾
-                </Button>
+                
+                {bookingMessage && (
+                  <div className={`p-3 rounded-lg text-center text-sm ${
+                    bookingMessage.includes('成功') 
+                      ? 'bg-green-500/10 border border-green-500/50 text-green-400'
+                      : 'bg-red-500/10 border border-red-500/50 text-red-400'
+                  }`}>
+                    {bookingMessage}
+                  </div>
+                )}
               </div>
             </div>
           </div>

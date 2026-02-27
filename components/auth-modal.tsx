@@ -72,8 +72,13 @@ export default function AuthModal({ isOpen, onClose, onSuccess }: AuthModalProps
           onClose()
         }, 1000)
       }
-    } catch (err: any) {
-      setError(err.message || '操作失败，请重试')
+    } catch (err: unknown) {
+      const message = err instanceof Error
+        ? err.message
+        : (typeof err === 'object' && err && 'message' in err)
+          ? String((err as { message: unknown }).message)
+          : undefined
+      setError(message || '操作失败，请重试')
     } finally {
       setLoading(false)
     }

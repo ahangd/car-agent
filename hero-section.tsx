@@ -51,6 +51,21 @@ export default function Component() {
   }
   return (
     <div className="bg-black text-white overflow-hidden">
+      {/* Top Navigation Bar */}
+      {user && (
+        <div className="absolute top-0 right-0 z-20 p-4">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={handleLogout}
+            className="text-white hover:bg-gray-800 border border-gray-700"
+          >
+            <LogOut className="mr-2 w-4 h-4" />
+            退出登录
+          </Button>
+        </div>
+      )}
+      
       {/* Hero content */}
       <div className="relative z-10 container mx-auto px-4 py-20">
         <div className="grid lg:grid-cols-2 gap-12 items-center">
@@ -83,18 +98,6 @@ export default function Component() {
                 {user ? '开始寻找' : '登录/注册'}
                 <ArrowRight className="ml-2 w-5 h-5 group-hover:translate-x-1 transition-transform" />
               </Button>
-
-              {user && (
-                <Button
-                  variant="outline"
-                  size="lg"
-                  className="border-gray-600 text-white hover:bg-gray-800 px-8 py-6 text-lg rounded-full bg-transparent"
-                  onClick={handleLogout}
-                >
-                  <LogOut className="mr-2 w-5 h-5" />
-                  退出登录
-                </Button>
-              )}
             </div>
 
             <div className="flex items-center gap-8 pt-8 text-sm text-gray-400">

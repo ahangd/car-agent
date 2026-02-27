@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect, useRef } from "react"
-import { X, Loader2, Send, Bot, User, ChevronDown, ChevronUp } from "lucide-react"
+import { X, Loader2, Send, Bot, User, ChevronDown, ChevronUp, History, Plus } from "lucide-react"
 import { createClient } from "@/lib/supabase/client"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -53,6 +53,30 @@ interface Message {
   isStreaming?: boolean;
 }
 
+interface ConversationHistory {
+  id: string;
+  userId: string;
+  conversationId: string | null;
+  formData: Record<string, string>;
+  messages: Message[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface RecommendedCar {
+  brand?: string;
+  model?: string;
+  variant?: string;
+  bodyType?: string;
+  priceMin?: string;
+  priceMax?: string;
+  rangeKm?: string;
+  powerType?: string;
+  batteryCapacityKwh?: string;
+  autonomousLevel?: string;
+  marketPosition?: string;
+}
+
 interface ChatbotModalProps {
   isOpen: boolean
   onClose: () => void
@@ -75,7 +99,13 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
   const [isMessageSending, setIsMessageSending] = useState(false);
   const [conversationId, setConversationId] = useState<string>('');
   const [expandedThoughts, setExpandedThoughts] = useState<Record<string, boolean>>({});
-  const [recommendedCars, setRecommendedCars] = useState<any[]>([]);
+  const [currentConversationDbId, setCurrentConversationDbId] = useState<string | null>(null);
+  
+  // 历史记录相关状态
+  const [showHistory, setShowHistory] = useState(false);
+  const [conversationHistory, setConversationHistory] = useState<ConversationHistory[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState('');
   
   // Refs
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -91,6 +121,42 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
     scrollToBottom();
   }, [messages]);
 
+  // 自动折叠思考过程（当消息生成完成后）
+  useEffect(() => {
+    messages.forEach(message => {
+      // 如果消息有思考过程且不再流式输出，自动折叠
+      if (message.role === 'assistant' && 
+          (message.thoughts && message.thoughts.length > 0) && 
+          !message.isStreaming &&
+          expandedThoughts[message.id] !== false) {
+        // 延迟折叠，让用户看到完整内容
+        setTimeout(() => {
+          setExpandedThoughts(prev => ({
+            ...prev,
+            [message.id]: false
+          }));
+        }, 1000); // 1秒后自动折叠
+      }
+    });
+  }, [messages]);
+
+  // 自动保存对话（当消息更新且不在流式输出时）
+  useEffect(() => {
+    if (messages.length === 0) return;
+    
+    // 检查是否有正在流式输出的消息
+    const hasStreamingMessage = messages.some(m => m.isStreaming);
+    
+    // 只在没有流式输出时保存
+    if (!hasStreamingMessage && pageMode === 'chat') {
+      const timeoutId = setTimeout(() => {
+        saveConversation(messages);
+      }, 1000); // 延迟1秒保存，避免频繁保存
+      
+      return () => clearTimeout(timeoutId);
+    }
+  }, [messages, pageMode]);
+
   // 清理 EventSource
   useEffect(() => {
     return () => {
@@ -100,15 +166,43 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
     };
   }, []);
 
-  // 获取用户信息
+  // 获取用户信息并加载历史对话
   useEffect(() => {
     if (!isOpen) return;
 
-    supabase.auth.getUser().then(({ data: { user } }) => {
+    const loadUserAndHistory = async () => {
+      const { data: { user } } = await supabase.auth.getUser();
       if (user) {
         setUserId(user.id);
+        
+        // 加载最近的对话历史
+        try {
+          const response = await fetch(`/api/conversations?userId=${user.id}`);
+          if (response.ok) {
+            const result = await response.json();
+            if (result.success && result.data.length > 0) {
+              // 保存所有历史记录
+              setConversationHistory(result.data);
+              
+              const latestConversation = result.data[0];
+              // 恢复对话状态
+              setCurrentConversationDbId(latestConversation.id);
+              setConversationId(latestConversation.conversationId || '');
+              setFormData(latestConversation.formData || {});
+              setMessages(latestConversation.messages || []);
+              // 如果有消息，直接进入聊天页面
+              if (latestConversation.messages && latestConversation.messages.length > 0) {
+                setPageMode('chat');
+              }
+            }
+          }
+        } catch (err) {
+          console.error('Failed to load conversation history:', err);
+        }
       }
-    });
+    };
+
+    loadUserAndHistory();
   }, [isOpen]);
 
   // 加载表单参数
@@ -234,13 +328,10 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
       const result = await response.json();
       
       if (result.success && result.data.length > 0) {
-        // 保存推荐数据到状态，供后续使用
-        setRecommendedCars(result.data);
-        
         // 构建详细的推荐消息
         let recommendationText = `✨ 根据您的购车需求，我为您精选了 **${result.count}** 款车型：\n\n`;
         
-        result.data.forEach((car: any, index: number) => {
+        (result.data as RecommendedCar[]).forEach((car, index: number) => {
           const priceRange = car.priceMin && car.priceMax 
             ? `${(parseFloat(car.priceMin) / 10000).toFixed(1)}-${(parseFloat(car.priceMax) / 10000).toFixed(1)}万元`
             : '价格待定';
@@ -325,6 +416,99 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
         isStreaming: false,
       };
       setMessages([openingMessage]);
+    }
+  };
+
+  // 保存对话到数据库
+  const saveConversation = async (messagesToSave: Message[]) => {
+    if (!userId || userId === 'anonymous') return;
+
+    try {
+      const response = await fetch('/api/conversations', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          id: currentConversationDbId,
+          userId,
+          conversationId,
+          formData,
+          messages: messagesToSave,
+        }),
+      });
+      
+      const result = await response.json();
+      if (result.success && !currentConversationDbId) {
+        setCurrentConversationDbId(result.id);
+      }
+      
+      // 刷新历史记录列表
+      await loadConversationHistory();
+    } catch (error) {
+      console.error('Failed to save conversation:', error);
+    }
+  };
+
+  // 加载对话历史列表
+  const loadConversationHistory = async () => {
+    if (!userId || userId === 'anonymous') return;
+    
+    setLoadingHistory(true);
+    try {
+      const response = await fetch(`/api/conversations?userId=${userId}`);
+      if (response.ok) {
+        const result = await response.json();
+        if (result.success) {
+          setConversationHistory(result.data);
+        }
+      }
+    } catch (error) {
+      console.error('Failed to load conversation history:', error);
+    } finally {
+      setLoadingHistory(false);
+    }
+  };
+
+  // 切换到指定的历史对话
+  const switchToConversation = (conversation: ConversationHistory) => {
+    setCurrentConversationDbId(conversation.id);
+    setConversationId(conversation.conversationId || '');
+    setFormData(conversation.formData || {});
+    setMessages(conversation.messages || []);
+    setShowHistory(false);
+    setPageMode('chat');
+  };
+
+  // 开始新对话
+  const startNewConversation = () => {
+    setCurrentConversationDbId(null);
+    setConversationId('');
+    setMessages([]);
+    setFormData({});
+    setShowHistory(false);
+    setPageMode('form');
+  };
+
+  // 删除对话
+  const deleteConversation = async (conversationId: string) => {
+    if (!confirm('确定要删除这条对话记录吗？')) return;
+    
+    try {
+      const response = await fetch(`/api/conversations?id=${encodeURIComponent(conversationId)}`, {
+        method: 'DELETE',
+      });
+      
+      if (response.ok) {
+        // 如果删除的是当前对话，开始新对话
+        if (conversationId === currentConversationDbId) {
+          startNewConversation();
+        }
+        // 刷新历史记录
+        await loadConversationHistory();
+      }
+    } catch (error) {
+      console.error('Failed to delete conversation:', error);
     }
   };
 
@@ -617,6 +801,19 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
 
   if (!isOpen) return null;
 
+  const filteredConversationHistory = (() => {
+    const q = historyQuery.trim().toLowerCase();
+    if (!q) return conversationHistory;
+    return conversationHistory.filter((conv) => {
+      const messageText = (conv.messages || [])
+        .map((m) => `${m.role}: ${m.content || ''}`)
+        .join('\n')
+        .toLowerCase();
+      const formText = JSON.stringify(conv.formData || {}).toLowerCase();
+      return messageText.includes(q) || formText.includes(q);
+    });
+  })();
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       {/* Backdrop */}
@@ -703,10 +900,139 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
               )}
             </div>
           ) : (
-            <div className="flex flex-col h-full">
-              {/* 聊天消息列表 */}
-              <div className="flex-1 overflow-y-auto">
-                <div className="p-4 space-y-4">
+            <div className="flex h-full">
+              {/* 历史记录侧边栏 */}
+              {showHistory && (
+                <div className="w-80 border-r border-gray-800 bg-gray-900 flex flex-col">
+                  <div className="p-4 border-b border-gray-800 flex items-center justify-between">
+                    <h3 className="text-lg font-semibold text-white">历史对话</h3>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setShowHistory(false)}
+                      className="text-gray-400 hover:text-white"
+                    >
+                      <X className="w-4 h-4" />
+                    </Button>
+                  </div>
+
+                  <div className="p-4 border-b border-gray-800">
+                    <Input
+                      value={historyQuery}
+                      onChange={(e) => setHistoryQuery(e.target.value)}
+                      placeholder="搜索历史对话..."
+                      className="border-gray-600"
+                    />
+                  </div>
+                  
+                  <div className="flex-1 overflow-y-auto p-4 space-y-2">
+                    {loadingHistory ? (
+                      <div className="flex items-center justify-center py-8">
+                        <Loader2 className="w-6 h-6 animate-spin text-gray-400" />
+                      </div>
+                    ) : filteredConversationHistory.length === 0 ? (
+                      <div className="text-center text-gray-400 py-8">
+                        <p className="text-sm">暂无匹配的历史对话</p>
+                      </div>
+                    ) : (
+                      filteredConversationHistory.map((conv) => {
+                        const firstUserMessage = conv.messages.find(m => m.role === 'user');
+                        const preview = firstUserMessage?.content.slice(0, 50) || '新对话';
+                        const isActive = conv.id === currentConversationDbId;
+                        
+                        return (
+                          <div
+                            key={conv.id}
+                            className={`p-3 rounded-lg cursor-pointer transition-colors ${
+                              isActive 
+                                ? 'bg-green-600/20 border border-green-600/50' 
+                                : 'bg-gray-800 hover:bg-gray-700 border border-gray-700'
+                            }`}
+                            onClick={() => switchToConversation(conv)}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex-1 min-w-0">
+                                <p className="text-sm text-white truncate">{preview}</p>
+                                <p className="text-xs text-gray-400 mt-1">
+                                  {new Date(conv.updatedAt).toLocaleString('zh-CN', {
+                                    month: 'short',
+                                    day: 'numeric',
+                                    hour: '2-digit',
+                                    minute: '2-digit'
+                                  })}
+                                </p>
+                                {conv.formData && (
+                                  <div className="flex flex-wrap gap-1 mt-2">
+                                    {conv.formData.budget && (
+                                      <span className="text-xs px-2 py-0.5 bg-gray-700 text-gray-300 rounded">
+                                        {conv.formData.budget}
+                                      </span>
+                                    )}
+                                    {conv.formData.bodyType && (
+                                      <span className="text-xs px-2 py-0.5 bg-gray-700 text-gray-300 rounded">
+                                        {conv.formData.bodyType}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  deleteConversation(conv.id);
+                                }}
+                                className="text-gray-400 hover:text-red-400 h-6 w-6 p-0"
+                              >
+                                <X className="w-3 h-3" />
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                  
+                  <div className="p-4 border-t border-gray-800">
+                    <Button
+                      onClick={startNewConversation}
+                      className="w-full bg-green-600 hover:bg-green-700"
+                    >
+                      <Plus className="w-4 h-4 mr-2" />
+                      新建对话
+                    </Button>
+                  </div>
+                </div>
+              )}
+              
+              {/* 聊天主界面 */}
+              <div className="flex-1 flex flex-col">
+                {/* 顶部工具栏 */}
+                <div className="p-3 border-b border-gray-800 flex items-center gap-2">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShowHistory(!showHistory)}
+                    className="text-gray-400 hover:text-white"
+                  >
+                    <History className="w-4 h-4 mr-2" />
+                    历史记录
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={startNewConversation}
+                    className="text-gray-400 hover:text-white"
+                  >
+                    <Plus className="w-4 h-4 mr-2" />
+                    新对话
+                  </Button>
+                </div>
+                
+                {/* 聊天消息列表 */}
+                <div className="flex-1 overflow-y-auto">
+                  <div className="p-4 space-y-4">
                   {messages.length === 0 ? (
                     (() => {
                       // 如果没有消息且有开场白，自动初始化
@@ -741,6 +1067,71 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
                           
                           {/* 消息内容 */}
                           <div className={`flex flex-col ${message.role === 'user' ? 'items-end' : 'items-start'}`}>
+                            {/* 思考过程：放在消息气泡上方，弱化展示 */}
+                            {(() => {
+                              const parsed = parseMessageContent(message.content || '');
+                              const mergedThoughts = (() => {
+                                const seen = new Set<string>();
+                                const out: string[] = [];
+                                for (const t of [...(message.thoughts || []), ...parsed.thoughts]) {
+                                  const s = (t || '').trim();
+                                  if (!s) continue;
+                                  if (seen.has(s)) continue;
+                                  seen.add(s);
+                                  out.push(s);
+                                }
+                                return out;
+                              })();
+
+                              if (mergedThoughts.length === 0) return null;
+
+                              const isExpanded =
+                                expandedThoughts[message.id] === undefined
+                                  ? message.isStreaming
+                                  : expandedThoughts[message.id];
+
+                              return (
+                                <div className="mb-2 max-w-full text-xs text-gray-400">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleThoughts(message.id)}
+                                    className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-gray-800/60 hover:bg-gray-700/80 border border-dashed border-gray-600/60 transition-colors"
+                                  >
+                                    {isExpanded ? (
+                                      <>
+                                        <ChevronUp className="w-3 h-3" />
+                                        隐藏思考过程
+                                      </>
+                                    ) : (
+                                      <>
+                                        <ChevronDown className="w-3 h-3" />
+                                        显示思考过程 ({mergedThoughts.length})
+                                      </>
+                                    )}
+                                  </button>
+
+                                  {isExpanded && (
+                                    <div className="mt-2 space-y-2">
+                                      {mergedThoughts.map((thought, index) => (
+                                        <div
+                                          key={index}
+                                          className="p-2 rounded-md bg-gray-900/80 border border-gray-700/70"
+                                        >
+                                          <div className="mb-1 flex items-center gap-1 text-[11px] text-gray-500">
+                                            <Bot className="w-3 h-3" />
+                                            思考过程 {index + 1}
+                                          </div>
+                                          <div className="text-[11px] leading-relaxed text-gray-300 whitespace-pre-wrap">
+                                            {thought}
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
+
                             <div className={`rounded-lg px-4 py-2 max-w-full ${
                               message.role === 'user'
                                 ? 'bg-blue-600 text-white'
@@ -751,59 +1142,9 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
                               ) : (
                                 (() => {
                                   const parsed = parseMessageContent(message.content || '');
-                                  const mergedThoughts = (() => {
-                                    const seen = new Set<string>();
-                                    const out: string[] = [];
-                                    for (const t of [...(message.thoughts || []), ...parsed.thoughts]) {
-                                      const s = (t || '').trim();
-                                      if (!s) continue;
-                                      if (seen.has(s)) continue;
-                                      seen.add(s);
-                                      out.push(s);
-                                    }
-                                    return out;
-                                  })();
                                   return (
                                     <div>
-                                      {/* 思考过程块 */}
-                                      {mergedThoughts.length > 0 && (
-                                        <div className="mb-3">
-                                          <Button
-                                            variant="ghost"
-                                            size="sm"
-                                            onClick={() => toggleThoughts(message.id)}
-                                            className="text-xs text-gray-400 hover:text-white h-6 px-2 mb-2"
-                                          >
-                                            {expandedThoughts[message.id] ? (
-                                              <>
-                                                <ChevronUp className="w-3 h-3 mr-1" />
-                                                隐藏思考过程
-                                              </>
-                                            ) : (
-                                              <>
-                                                <ChevronDown className="w-3 h-3 mr-1" />
-                                                显示思考过程 ({mergedThoughts.length})
-                                              </>
-                                            )}
-                                          </Button>
-                                          
-                                          {expandedThoughts[message.id] && (
-                                            <div className="space-y-2">
-                                              {mergedThoughts.map((thought, index) => (
-                                                <div key={index} className="p-3 bg-gray-800/50 border border-gray-700/50 rounded-lg">
-                                                  <div className="text-xs text-gray-400 mb-2 flex items-center gap-1">
-                                                    <Bot className="w-3 h-3" />
-                                                    思考过程 {index + 1}
-                                                  </div>
-                                                  <div className="text-sm text-gray-300 whitespace-pre-wrap">{thought}</div>
-                                                </div>
-                                              ))}
-                                            </div>
-                                          )}
-                                        </div>
-                                      )}
-                                      
-                                      {/* 普通消息内容 */}
+                                      {/* 普通消息内容（主体） */}
                                       <div className="prose prose-invert max-w-none">
                                         <ReactMarkdown 
                                           remarkPlugins={[remarkGfm]}
@@ -834,7 +1175,7 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
                                 })()
                               )}
                             </div>
-                            
+
                             <span className="text-xs text-gray-500 mt-1">
                               {message.timestamp.toLocaleTimeString()}
                             </span>
@@ -888,6 +1229,7 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
                     按 Enter 发送，Shift+Enter 换行
                   </span>
                 </div>
+              </div>
               </div>
             </div>
           )}

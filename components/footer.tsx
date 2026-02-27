@@ -1,7 +1,48 @@
+'use client'
+
 import { Button } from "@/components/ui/button"
 import { Car, Mail, Phone, MapPin, Zap } from "lucide-react"
+import { useState, useEffect } from "react"
+import { createClient } from "@/lib/supabase/client"
+import type { User } from "@supabase/supabase-js"
+import UdifyModal from "./udify-modal"
+import AuthModal from "./auth-modal"
 
 export default function Footer() {
+  const [isModalOpen, setIsModalOpen] = useState(false)
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false)
+  const [user, setUser] = useState<User | null>(null)
+  const supabase = createClient()
+
+  useEffect(() => {
+    // 获取当前用户会话
+    const initAuth = async () => {
+      const { data: { session } } = await supabase.auth.getSession()
+      setUser(session?.user ?? null)
+    }
+    
+    initAuth()
+
+    // 监听认证状态变化
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user ?? null)
+    })
+
+    return () => subscription.unsubscribe()
+  }, [supabase])
+
+  const handleStartClick = () => {
+    if (user) {
+      setIsModalOpen(true)
+    } else {
+      setIsAuthModalOpen(true)
+    }
+  }
+
+  const handleAuthSuccess = () => {
+    setIsAuthModalOpen(false)
+    setIsModalOpen(true)
+  }
   return (
     <footer className="bg-black border-t border-gray-800">
       <div className="container mx-auto px-4 py-16">
@@ -102,6 +143,7 @@ export default function Footer() {
             </p>
             <Button
               size="lg"
+              onClick={handleStartClick}
               className="bg-gradient-to-r from-green-600 to-blue-600 hover:from-green-700 hover:to-blue-700 text-white px-8 py-6 text-lg rounded-full group"
             >
               <Zap className="mr-2 w-5 h-5" />
@@ -126,6 +168,17 @@ export default function Footer() {
           </div>
         </div>
       </div>
+      
+      {/* Modals */}
+      <UdifyModal 
+        isOpen={isModalOpen} 
+        onClose={() => setIsModalOpen(false)} 
+      />
+      <AuthModal
+        isOpen={isAuthModalOpen}
+        onClose={() => setIsAuthModalOpen(false)}
+        onSuccess={handleAuthSuccess}
+      />
     </footer>
   )
 }

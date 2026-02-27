@@ -61,3 +61,21 @@ export const favorites = pgTable(
     pk: primaryKey({ columns: [table.brand, table.model, table.id] }),
   })
 );
+
+// 对话历史表
+export const conversations = pgTable(
+  'conversations',
+  {
+    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    userId: text('user_id').notNull(),
+    conversationId: text('conversation_id'),
+    formData: jsonb('form_data'),
+    messages: jsonb('messages').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(sql`now()`),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().default(sql`now()`),
+  },
+  (table) => ({
+    userIdIdx: index('idx_conversations_user_id').on(table.userId),
+    createdAtIdx: index('idx_conversations_created_at').on(table.createdAt),
+  })
+);
