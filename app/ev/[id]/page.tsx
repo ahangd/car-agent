@@ -37,6 +37,9 @@ export default function EvDetailPage() {
   const [isBooking, setIsBooking] = useState(false);
   const [bookingMessage, setBookingMessage] = useState<string | null>(null);
   const [showBookingSuccess, setShowBookingSuccess] = useState(false);
+  const [isFavorite, setIsFavorite] = useState(false);
+  const [favoriteLoading, setFavoriteLoading] = useState(false);
+  const [favoriteError, setFavoriteError] = useState<string | null>(null);
   const supabase = createClient();
 
   useEffect(() => {
@@ -57,6 +60,37 @@ export default function EvDetailPage() {
       fetchData();
     }
   }, [params.id]);
+
+  // 检查当前车型是否已被当前登录用户收藏
+  useEffect(() => {
+    const checkFavorite = async () => {
+      if (!data?.id) return;
+      try {
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (!user) return;
+
+        const { data: favData, error } = await supabase
+          .from('favorites')
+          .select('id')
+          .eq('user_id', user.id)
+          .eq('ev_model_id', data.id)
+          .limit(1);
+
+        if (error) {
+          console.warn('加载收藏状态失败:', error);
+          return;
+        }
+
+        setIsFavorite((favData || []).length > 0);
+      } catch (err) {
+        console.warn('检查收藏状态异常:', err);
+      }
+    };
+
+    checkFavorite();
+  }, [data?.id, supabase]);
 
   const formatPrice = (min?: string, max?: string) => {
     if (!min && !max) return '价格待定';
@@ -121,6 +155,64 @@ export default function EvDetailPage() {
       setIsBooking(false);
       // 3秒后清除消息
       setTimeout(() => setBookingMessage(null), 3000);
+    }
+  };
+
+  const handleToggleFavorite = async () => {
+    try {
+      setFavoriteLoading(true);
+      setFavoriteError(null);
+
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      if (!user) {
+        setFavoriteError('请先登录后再收藏车型。');
+        return;
+      }
+
+      if (!data?.id) return;
+
+      if (isFavorite) {
+        const { error } = await supabase
+          .from('favorites')
+          .delete()
+          .eq('user_id', user.id)
+          .eq('ev_model_id', data.id);
+
+        if (error) {
+          console.error('取消收藏失败:', error);
+          setFavoriteError('取消收藏失败，请稍后重试。');
+        } else {
+          setIsFavorite(false);
+        }
+      } else {
+        const { error } = await supabase
+          .from('favorites')
+          .upsert(
+            {
+              user_id: user.id,
+              ev_model_id: data.id,
+            },
+            { onConflict: 'user_id,ev_model_id' }
+          );
+
+        if (error) {
+          console.error('添加收藏失败:', error);
+          setFavoriteError('收藏失败，请稍后重试。');
+        } else {
+          setIsFavorite(true);
+        }
+      }
+    } catch (err) {
+      console.error('切换收藏状态异常:', err);
+      setFavoriteError('操作失败，请稍后重试。');
+    } finally {
+      setFavoriteLoading(false);
+      if (favoriteError) {
+        setTimeout(() => setFavoriteError(null), 3000);
+      }
     }
   };
 
@@ -206,8 +298,19 @@ export default function EvDetailPage() {
                   </div>
                 )}
                 <div className="absolute top-4 right-4">
-                  <Button size="sm" variant="ghost" className="bg-black/50 hover:bg-black/70">
-                    <Heart className="w-4 h-4" />
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={handleToggleFavorite}
+                    disabled={favoriteLoading}
+                    className={`bg-black/60 hover:bg-black/80 border ${
+                      isFavorite ? 'border-red-500/60 text-red-400' : 'border-transparent text-white'
+                    }`}
+                  >
+                    <Heart
+                      className="w-4 h-4"
+                      fill={isFavorite ? 'currentColor' : 'none'}
+                    />
                   </Button>
                 </div>
               </div>
@@ -299,6 +402,11 @@ export default function EvDetailPage() {
                       : 'bg-red-500/10 border border-red-500/50 text-red-400'
                   }`}>
                     {bookingMessage}
+                  </div>
+                )}
+                {favoriteError && (
+                  <div className="p-3 rounded-lg text-center text-xs bg-red-500/10 border border-red-500/50 text-red-300">
+                    {favoriteError}
                   </div>
                 )}
               </div>

@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import PulsingBorderShader from "./components/pulsing-border-shader"
 import UdifyModal from "./components/udify-modal"
 import AuthModal from "./components/auth-modal"
-import { ArrowRight, Zap, LogOut } from "lucide-react"
+import { ArrowRight, Zap, LogOut, Heart } from "lucide-react"
 import { useState, useEffect } from "react"
 import { createClient } from "@/lib/supabase/client"
 import type { User } from "@supabase/supabase-js"
@@ -98,6 +98,17 @@ export default function Component() {
                 {user ? '开始寻找' : '登录/注册'}
                 <ArrowRight className="ml-2 w-5 h-5 group-hover:translate-x-1 transition-transform" />
               </Button>
+              {user && (
+                <Button
+                  size="lg"
+                  variant="outline"
+                  className="border-gray-600 text-white hover:bg-gray-900/60 px-8 py-6 text-lg rounded-full flex items-center justify-center gap-2"
+                  onClick={() => window.location.assign('/favorites')}
+                >
+                  <Heart className="w-5 h-5 text-red-400" />
+                  查看收藏
+                </Button>
+              )}
             </div>
 
             <div className="flex items-center gap-8 pt-8 text-sm text-gray-400">
